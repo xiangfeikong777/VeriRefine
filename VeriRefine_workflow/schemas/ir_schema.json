@@ -1,0 +1,690 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rtllm_simple_ir_schema_v2",
+  "title": "RTLLM Simple Signal-Level IR Schema",
+  "description": "Minimal IR schema serving exactly two purposes: (1) capture accurate, relevant, and complete information from the input spec via signal specs and guarded-command spec_citations; (2) facilitate deterministic Verilog generation via hardware_type classification and condition/action guarded commands that map directly to always-block branches. There are NO design-type-specific sections: every design class (combinational, sequential, FSM, datapath) is expressed through the same signal specs + guarded_commands structure. FSM state encodings are declared as localparam parameters, state transitions are ordinary guarded commands on the state register signal, and the reset state is the state register's reset_behavior.reset_value.",
+  "type": "object",
+  "required": [
+    "module_name",
+    "input_signals",
+    "output_signals",
+    "internal_signals"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "module_name": {
+      "description": "Exact Verilog module name as stated in the design spec.",
+      "type": "string",
+      "minLength": 1
+    },
+    "parameters": {
+      "description": "All named constants of the module. Two kinds share this array: (1) Verilog module-header parameters the SPEC ITSELF names (e.g. N, WIDTH) \u2014 omit 'localparam'; (2) internal named constants, most importantly FSM state encodings \u2014 set 'localparam': true and give each state an EXPLICIT integer encoding value in 'default' (binary: 0,1,2,...; one-hot: 1,2,4,8,...; gray: gray-ordered values). If the IR itself INVENTS a helper constant the spec never names (a derived depth/count/limit whose value is a pure function of another parameter, e.g. 'DEPTH' computed as 2^ADDR_WIDTH when the spec only declares ADDR_WIDTH), that constant is ALWAYS kind (2) \u2014 'localparam': true, 'default' set to the derivation FORMULA string (e.g. '1 << ADDR_WIDTH'), never a numeric literal. A testbench overrides only the parameter names the spec itself states; an invented helper given its own literal default silently stops tracking the real parameter the moment a non-default value is swept in, corrupting every downstream width/index that depends on it. Every symbolic identifier used in any guarded command's condition/action or in a reset_behavior.reset_value MUST be either a declared signal name or a parameter name from this array.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "default"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string",
+                "minLength": 1
+              }
+            ]
+          },
+          "localparam": {
+            "description": "true \u2192 emit as a localparam inside the module body (internal constant, e.g. an FSM state encoding). Absent/false \u2192 emit as a module-header parameter.",
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "input_signals": {
+      "description": "All port-level input signals. Inputs are driven externally so only their specs are required \u2014 no hardware_type or guarded_commands.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/InputSignal"
+      }
+    },
+    "output_signals": {
+      "description": "All port-level output signals. Must carry hardware_type and at least one guarded command.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DrivenSignal"
+      }
+    },
+    "internal_signals": {
+      "description": "All non-port internal registers, wires, or state variables. Same rules as output_signals.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DrivenSignal"
+      }
+    },
+    "boundary_conditions": {
+      "description": "For designs with counters or accumulators: explicit behavior at each min/max limit. Prevents off-by-one errors at boundaries.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "signal_name",
+          "limit_value",
+          "behavior"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "signal_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit_value": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string",
+                "minLength": 1
+              }
+            ]
+          },
+          "behavior": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact action at this limit: which registers change, in what order, and what does NOT change."
+          }
+        }
+      }
+    },
+    "port_order": {
+      "description": "OPTIONAL. Explicit positional order of the module's ports, as a list of signal names covering every input and output exactly once. Provide it only when the spec states the module's signature/port list in a specific order; omit it otherwise and ports are emitted inputs-then-outputs in declaration order. A testbench that instantiates the DUT positionally binds by position, so this order is part of the module's ABI.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "InputSignal": {
+      "description": "An input port: only specs needed. No hardware_type (externally driven) and no guarded_commands (not assigned by the module).",
+      "type": "object",
+      "required": [
+        "specs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "specs": {
+          "$ref": "#/$defs/SignalSpecs"
+        }
+      }
+    },
+    "DrivenSignal": {
+      "description": "An output or internal signal: specs describe the port; hardware_type drives always-block structure; guarded_commands encode the behavioral logic with spec traceability.",
+      "type": "object",
+      "required": [
+        "specs",
+        "hardware_type",
+        "guarded_commands"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "specs": {
+          "$ref": "#/$defs/SignalSpecs"
+        },
+        "hardware_type": {
+          "$ref": "#/$defs/HardwareType"
+        },
+        "guarded_commands": {
+          "description": "The complete operational logic for this signal, as a flat list of guarded commands. Each entry is a scalar command, or a parametric (for-loop) command when index_var/range_from/range_to are present.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GuardedCommand"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "SignalSpecs": {
+      "description": "Name, direction, data type, bit width, and (for memory arrays) depth \u2014 the facts that go directly into the Verilog port/signal declaration.",
+      "type": "object",
+      "required": [
+        "signal_name",
+        "direction",
+        "data_type",
+        "width"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "signal_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "description": "Optional free-text note documenting DESIGN-CHOICE conventions the IR itself invented where the spec is silent \u2014 most importantly a shift register's index-to-age map (which index holds the newest value, which the oldest), so tap reads by other signals can be derived and audited against it. Not a spec quotation (those belong in spec_citation).",
+          "type": "string"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "input",
+            "output",
+            "internal"
+          ]
+        },
+        "data_type": {
+          "description": "Synthesizable Verilog data type.",
+          "type": "string",
+          "enum": [
+            "wire",
+            "reg",
+            "logic"
+          ]
+        },
+        "width": {
+          "description": "Bit width of the signal \u2014 or, when 'depth' is present, of ONE entry. Integer for fixed-width designs; parameter expression string (e.g. 'N', 'WIDTH-1') for parameterized designs. NEVER store an entry count here \u2014 that is what 'depth' is for.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "depth": {
+          "description": "Number of entries when this signal is a MEMORY ARRAY (stack storage, RAM, ROM, FIFO buffer). Presence of this field changes the declaration to 'reg [width-1:0] name [0:depth-1]' and the meaning of indexing in guarded commands: 'name[idx]' selects an ENTRY (width bits wide) and 'name[idx][bit]' selects a bit within that entry. Absent \u2192 plain vector, 'name[idx]' is an ordinary bit-select. Only internal_signals may carry depth (Verilog ports cannot be arrays). Integer or parameter expression string (e.g. 'DEPTH').",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 2
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        }
+      }
+    },
+    "HardwareType": {
+      "description": "Classifies how the signal is implemented in RTL. Determines whether to emit 'assign' (combinational) or 'always @(posedge clk)' (sequential), and which clock/reset to use.",
+      "type": "object",
+      "required": [
+        "logic_style",
+        "clock_domain",
+        "reset_behavior"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "logic_style": {
+          "type": "string",
+          "enum": [
+            "combinational",
+            "sequential",
+            "latch"
+          ]
+        },
+        "clock_domain": {
+          "description": "Null for combinational. Single ClockDomain for single-clock. Array of ClockDomain for multi-clock (e.g. async FIFO).",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ClockDomain"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ClockDomain"
+              },
+              "minItems": 2,
+              "uniqueItems": true
+            }
+          ]
+        },
+        "reset_behavior": {
+          "description": "Null for combinational or signals with no defined reset value.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ResetBehavior"
+            }
+          ]
+        },
+        "initialization": {
+          "description": "OPTIONAL. A power-on value established by an `initial` block rather than by a reset. Use only for a signal the spec says starts at a known value with no reset port driving it.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "value"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "value": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                },
+                "spec_citation": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "periodic_delay": {
+          "description": "OPTIONAL. Makes the signal free-running: it re-evaluates every `delay` time units instead of on a clock edge, lowering to `always #(delay)`. Only for a signal the module GENERATES with no clock input driving it (a clock source). clock_domain and reset_behavior must both be null when this is present.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "delay"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "delay": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                },
+                "spec_citation": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "logic_style": {
+            "const": "combinational"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "clock_domain": {
+            "type": "null"
+          },
+          "reset_behavior": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "anyOf": [
+          {
+            "required": [
+              "clock_domain"
+            ],
+            "properties": {
+              "clock_domain": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "required": [
+              "periodic_delay"
+            ],
+            "properties": {
+              "periodic_delay": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "clock_domain": {
+                "type": "null"
+              },
+              "reset_behavior": {
+                "type": "null"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "ClockDomain": {
+      "description": "Describes the trigger for a sequential (edge) or latch (level) signal. Use the 'edge' variant for flip-flops; use the 'level' variant for latches. The 'clock' field holds the clock name for flip-flops and the enable/gate signal name for latches.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "clock",
+            "edge"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "clock": {
+              "type": "string",
+              "minLength": 1
+            },
+            "edge": {
+              "type": "string",
+              "enum": [
+                "rising",
+                "falling"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "clock",
+            "level"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "clock": {
+              "type": "string",
+              "minLength": 1
+            },
+            "level": {
+              "type": "string",
+              "enum": [
+                "high",
+                "low"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ResetBehavior": {
+      "description": "Reset signal name, its polarity/type, and the value the signal takes on reset.",
+      "type": "object",
+      "required": [
+        "reset_signal",
+        "reset_value",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "assumed": {
+          "description": "Set true when reset_value/type is a pipeline default rather than stated in the spec \u2014 marks the value as an assumption for traceability.",
+          "type": "boolean"
+        },
+        "reset_signal": {
+          "description": "Exact reset port name (e.g. 'rst_n', 'rst', 'reset', 'RST').",
+          "type": "string",
+          "minLength": 1
+        },
+        "reset_value": {
+          "description": "Value on reset. Integer for simple signals; Verilog literal string for wide/hex signals (e.g. \"8'h00\").",
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "type": {
+          "description": "'asynchronous' when reset appears in the always sensitivity list; 'synchronous' when evaluated only on a clock edge.",
+          "type": "string",
+          "enum": [
+            "synchronous",
+            "asynchronous"
+          ]
+        }
+      }
+    },
+    "GuardedCommand": {
+      "description": "One guarded command: a boolean condition and the resulting action, plus the verbatim spec text that justifies it. Maps directly to one Verilog if-branch. Include index_var/range_from/range_to only for a parametric command iterated over an index range (e.g. per-bit permutation, neighbour-based logic, element-wise initialisation) \u2014 this maps to a generate-for loop (combinational) or an integer for-loop inside an always block (sequential), with 'action' referencing index_var.",
+      "type": "object",
+      "required": [
+        "condition",
+        "action",
+        "spec_citation"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "condition": {
+          "description": "Boolean guard for this branch. E.g. \"valid_in && cnt == 2'b11\". Use \"true\" for an unconditional/default branch.",
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "description": "The register/wire assignment executed when condition holds. E.g. \"data_out <= acc + data_in\". Must be syntactically complete \u2014 no ellipsis or truncation. References index_var when this is a parametric command.",
+          "type": "string",
+          "minLength": 1
+        },
+        "spec_citation": {
+          "description": "Verbatim quote(s) from design_description.txt that justify this command. Do not paraphrase.",
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          ]
+        },
+        "index_var": {
+          "description": "Loop index variable name (e.g. 'i'), present only for a parametric command. Must not collide with any declared IR signal name.",
+          "type": "string",
+          "minLength": 1
+        },
+        "range_from": {
+          "description": "Loop start value, inclusive. Integer literal or parameter expression (e.g. 0, 'N-1'). Present only for a parametric command.",
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "range_to": {
+          "description": "Loop end value, inclusive. Integer literal or parameter expression (e.g. 'WIDTH-1', 'DEPTH-1'). Present only for a parametric command.",
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "index_var2": {
+          "description": "Inner loop index for a NESTED parametric command (e.g. matrix row/column, element-of-element). Requires the outer index_var trio. Maps to a second, inner for-loop; 'action' may reference both indices.",
+          "type": "string",
+          "minLength": 1
+        },
+        "range2_from": {
+          "description": "Inner loop start, inclusive. Present only with index_var2.",
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "range2_to": {
+          "description": "Inner loop end, inclusive. Present only with index_var2.",
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "index_var3": {
+          "description": "Innermost loop index for a REDUCTION command (parameter-bounded sum/accumulation, e.g. a dot product's k). The action accumulates onto the target: 'acc[...] = acc[...] + <term(k)>', paired with a zero-init command on the same signal. Requires both outer index trios.",
+          "type": "string",
+          "minLength": 1
+        },
+        "range3_from": {
+          "description": "Innermost loop start, inclusive. Present only with index_var3.",
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "range3_to": {
+          "description": "Innermost loop end, inclusive. Present only with index_var3.",
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "index_var"
+                ]
+              },
+              {
+                "required": [
+                  "range_from"
+                ]
+              },
+              {
+                "required": [
+                  "range_to"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "index_var",
+              "range_from",
+              "range_to"
+            ]
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "index_var2"
+                ]
+              },
+              {
+                "required": [
+                  "range2_from"
+                ]
+              },
+              {
+                "required": [
+                  "range2_to"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "index_var",
+              "range_from",
+              "range_to",
+              "index_var2",
+              "range2_from",
+              "range2_to"
+            ]
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "index_var3"
+                ]
+              },
+              {
+                "required": [
+                  "range3_from"
+                ]
+              },
+              {
+                "required": [
+                  "range3_to"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "index_var",
+              "range_from",
+              "range_to",
+              "index_var2",
+              "range2_from",
+              "range2_to",
+              "index_var3",
+              "range3_from",
+              "range3_to"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

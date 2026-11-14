@@ -1,0 +1,40 @@
+Please act as a professional verilog designer.
+
+Implement a simplified radix-2 divider on 8-bit signed or unsigned integers. and the inputs are two 8-bit operands. The module accepts a dividend and a divisor as inputs and provides a 16-bit result containing both the quotient and the remainder. The design supports both signed and unsigned division operations.
+
+Module name:  
+    radix2_div 
+
+Input ports:
+    clk: Clock signal used for synchronous operation.
+    rst: The reset signal to initialize or reset the module.
+    sign: 1-bit indicates if the operation is signed (1) or unsigned (0).
+    dividend: 8-bit input signal representing the dividend for division.
+    divisor: 8-bit input signal representing the divisor for division.
+    opn_valid: 1-bit indicates that a valid operation request is present.
+    res_ready: 1-bit indicates that the receiver is ready to take the result. The result counts as consumed on a clock edge where res_valid and res_ready are both high.
+Output ports:
+    res_valid: 1-bit output signal indicating the result is valid and ready.
+    result: 16-bit the output containing the remainder in the upper 8 bits and the quotient in the lower 8 bits. The final remainder and quotient appear on result in the same cycle in which SR is updated with them, that is, in the cycle res_valid is asserted; result must not lag SR by a cycle. The value is then held unchanged while res_valid stays high.
+
+Implementation:
+
+Operation Start:
+When opn_valid is high, res_valid is low, and start_cnt is low, the module saves the inputs dividend and divisor.
+Initializes the 17-bit shift register SR with the absolute value of the dividend shifted left by one bit.
+Sets NEG_DIVISOR to the negated absolute value of the divisor, held as a 9-bit two's-complement value. For a signed negative divisor the negated absolute value is the divisor itself, so it must be SIGN-extended to 9 bits, never zero-extended: divisor = 8'hF6, which is -10, gives NEG_DIVISOR = 9'h1F6.
+Sets the counter cnt to 1 and start_cnt to 1 to begin the division process.
+
+Division Process(If start_cnt is high, the module performs the following steps):
+If the counter cnt reaches 8 (most significant bit of cnt is set), the division is complete:
+cnt and start_cnt are cleared.
+Updates the shift register SR with the final remainder and quotient. Because every step shifts SR left and leaves a zero in SR[0], the quotient bits accumulate in SR[7:1], never in SR[6:0]; the final quotient is {SR[7:1], carry_out} and the final remainder is the selected subtraction result.
+Otherwise, the counter cnt is incremented, and the shift register SR is updated based on the subtraction result:
+Computes the subtraction of NEG_DIVISOR.
+Uses a multiplexer to select the appropriate result based on the carry-out.
+Updates SR by shifting left and inserting the carry-out.
+
+Result Validity:
+res_valid is cleared by the reset signal, is set when the counter cnt reaches 8, and is cleared again on a clock edge where res_valid and res_ready are both high, which is how the result is consumed. While res_valid remains high no new operation is started.
+
+Give me the complete code.
