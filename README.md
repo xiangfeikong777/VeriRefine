@@ -11,7 +11,20 @@ ITB is derived from the specification only, and no benchmark output is ever
 passed to an LLM.
 
 ---
+## Citation
 
+If you find our work useful in your research, please consider citing our paper:
+
+```bibtex
+@article{kong2026progressive,
+  title={A Progressive Approach to Synthesizable RTL Design Generation Using LLMs},
+  author={Kong, Xiangfei and Tabassum, Tasnim and Abdelwahab, Marwan and Zheng, Hao},
+  journal={arXiv preprint arXiv:2607.18519},
+  year={2026}
+}
+```
+
+**Paper:** [arXiv:2607.18519](https://arxiv.org/abs/2607.18519)
 
 ## 1. Environment setup
 
